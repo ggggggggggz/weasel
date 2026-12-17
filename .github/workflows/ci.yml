@@ -89,7 +89,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          .\get-rime.ps1 -use dev
+          .\get-rime.ps1 -use dev -tag 1.13.1
 
       - name: Build data
         shell: pwsh
