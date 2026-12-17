@@ -426,7 +426,9 @@
   <ItemGroup>
     <ClCompile Include="CandidateList.cpp" />
     <ClCompile Include="Compartment.cpp" />
-    <ClCompile Include="CompartmentUtil.cpp" />
+    <ClCompile Include="CompartmentUtil.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="Composition.cpp" />
     <ClCompile Include="DisplayAttribute.cpp" />
     <ClCompile Include="DisplayAttributeInfo.cpp" />
@@ -458,7 +460,9 @@
       <CompileAsManaged Condition="'$(Configuration)|$(Platform)'=='Release|ARM'">false</CompileAsManaged>
     </ClCompile>
     <ClCompile Include="EditSession.cpp" />
-    <ClCompile Include="FindIME.cpp" />
+    <ClCompile Include="FindIME.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="EnumDisplayAttributeInfo.cpp" />
     <ClCompile Include="Globals.cpp" />
     <ClCompile Include="KeyEvent.cpp" />
