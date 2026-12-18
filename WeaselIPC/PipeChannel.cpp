@@ -73,7 +73,6 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
   if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
     _ThrowLastError;
   }
-  ::FlushFileBuffers(pipe);
   return lwritten;
 }
 
