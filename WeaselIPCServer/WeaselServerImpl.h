@@ -87,7 +87,15 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   }
 
  private:
+  using PPhysicalToLogicalPointForPerMonitorDPI = BOOL(WINAPI*)(HWND, LPPOINT);
+
   void _Finailize();
+  /* Interrupt and join the pipe listener and its workers; idempotent */
+  void _StopPipeServer();
+  /* Toggle ascii_mode for the session `sessionId`; NOT self-locking:
+   * every caller must already hold g_api_mutex, so each OnCommand path
+   * takes the lock exactly once, at its own boundary. */
+  void _OnAsciiModeToggle(UINT uID, DWORD sessionId);
   template <typename _Resp>
   void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
 
@@ -96,6 +104,9 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   RequestHandler* m_pRequestHandler;  // reference
   std::map<UINT, CommandHandler> m_MenuHandlers;
   HMODULE m_hUser32Module;
+  /* Resolved once in the ctor; stays null if user32 does not export it
+   * (below Win8.1), and OnUpdateInputPosition then keeps physical coords */
+  PPhysicalToLogicalPointForPerMonitorDPI m_pPhysicalToLogicalPointForPerMonitorDPI;
   SecurityAttribute sa;
   BOOL m_darkMode;
 };

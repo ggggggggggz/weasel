@@ -41,10 +41,10 @@ PipeChannelBase::~PipeChannelBase() {
 
 bool PipeChannelBase::_Ensure() {
   try {
-    HANDLE* phandle = _GetPipeHandle();
-    if (_Invalid(*phandle)) {
-      *phandle = _Connect();
-      return !_Invalid(*phandle);
+    PipeHandleOwner* owner = _GetPipeHandle();
+    if (_Invalid(owner->handle)) {
+      owner->handle = _Connect();
+      return !_Invalid(owner->handle);
     }
   } catch (...) {
     return false;
@@ -67,8 +67,8 @@ HANDLE PipeChannelBase::_Connect() {
 }
 
 void PipeChannelBase::_Reconnect() {
-  HANDLE* phandle = _GetPipeHandle();
-  _FinalizePipe(*phandle);
+  PipeHandleOwner* owner = _GetPipeHandle();
+  owner->Finalize();
   _Ensure();
 }
 
@@ -126,6 +126,9 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe,
                                    size_t s,
                                    char* b,
                                    DWORD timeout_ms) {
+  // No FlushFileBuffers here: message-mode WriteFile delivers atomically,
+  // while flushing blocks until the peer has read, so a single hung client
+  // would freeze every other client while the server holds its api mutex.
   OverlappedOp op;
   BOOL success = ::WriteFile(pipe, b, static_cast<DWORD>(s), NULL, &op.ov);
   DWORD lwritten = 0;
@@ -137,46 +140,47 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe,
   return lwritten;
 }
 
-void PipeChannelBase::_FinalizePipe(HANDLE& p) {
-  if (!_Invalid(p)) {
-    DisconnectNamedPipe(p);
-    CloseHandle(p);
-  }
-  p = INVALID_HANDLE_VALUE;
-}
-
-void PipeChannelBase::_Receive(HANDLE pipe,
-                               LPVOID msg,
-                               size_t rec_len,
-                               DWORD timeout_ms) {
+DWORD PipeChannelBase::_ReceiveFrame(HANDLE pipe,
+                                     LPVOID msg,
+                                     size_t rec_len,
+                                     DWORD timeout_ms) {
+  DWORD lread = 0;
+  DWORD err = ERROR_SUCCESS;
   try {
-    DWORD err;
     {
       OverlappedOp op;
       BOOL success =
           ::ReadFile(pipe, msg, static_cast<DWORD>(rec_len), NULL, &op.ov);
-      err = _WaitIo(pipe, op.ov, success, timeout_ms, NULL);
+      err = _WaitIo(pipe, op.ov, success, timeout_ms, &lread);
     }
     if (err == ERROR_MORE_DATA) {
+      // The frame is longer than rec_len: its header now fills msg and the
+      // trailing body is still pending. Stage the body into the shared
+      // receive buffer, exactly as the client does for a response body.
       auto ctx = _GetContext();
       memset(ctx->buffer.get(), 0, buff_size);
       OverlappedOp op;
       BOOL success = ::ReadFile(pipe, ctx->buffer.get(),
                                 static_cast<DWORD>(buff_size), NULL, &op.ov);
-      err = _WaitIo(pipe, op.ov, success, timeout_ms, NULL);
+      DWORD body_read = 0;
+      err = _WaitIo(pipe, op.ov, success, timeout_ms, &body_read);
       if (err != ERROR_SUCCESS)
         _ThrowCode(err);
+      lread = static_cast<DWORD>(rec_len);  // the header was delivered whole
+    } else if (err != ERROR_SUCCESS) {
+      _ThrowCode(err);
     }
   } catch (...) {
     // a response that was abandoned (timed out / cancelled) would otherwise
     // arrive as the reply to the next request on this pipe, so drop the
     // client's connection; the next transaction reconnects
-    HANDLE* phandle = _GetPipeHandle();
+    HANDLE* phandle = &_GetPipeHandle()->handle;
     if (*phandle == pipe)
-      _FinalizePipe(*phandle);
+      FinalizePipeHandle(*phandle);
     throw;
   }
   _GetContext()->has_body = false;
+  return lread;
 }
 
 HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {

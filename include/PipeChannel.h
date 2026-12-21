@@ -1,4 +1,5 @@
 #pragma once
+#include <WeaselUtility.h>
 #include <string>
 #include <memory>
 #include <windows.h>
@@ -7,6 +8,30 @@
 #include <boost/thread/tss.hpp>
 
 namespace weasel {
+
+/* Release a named pipe handle: disconnect the server end (no-op for a
+ * client end) and close the kernel handle. Idempotent. */
+inline void FinalizePipeHandle(HANDLE& p) {
+  if (p != INVALID_HANDLE_VALUE) {
+    DisconnectNamedPipe(p);
+    CloseHandle(p);
+  }
+  p = INVALID_HANDLE_VALUE;
+}
+
+/* Owns one thread's pipe handle. boost's default TSS cleanup is a plain
+ * delete, so a handle stored in a raw HANDLE was never closed when its
+ * owning thread exited without an explicit Disconnect. */
+struct PipeHandleOwner {
+  PipeHandleOwner() = default;
+  ~PipeHandleOwner() { Finalize(); }
+  PipeHandleOwner(const PipeHandleOwner&) = delete;
+  PipeHandleOwner& operator=(const PipeHandleOwner&) = delete;
+
+  void Finalize() { FinalizePipeHandle(handle); }
+
+  HANDLE handle = INVALID_HANDLE_VALUE;
+};
 
 class PipeChannelBase {
  public:
@@ -42,11 +67,15 @@ class PipeChannelBase {
   /* Try to connect for one time */
   HANDLE _TryConnect();
   size_t _WritePipe(HANDLE p, size_t s, char* b, DWORD timeout_ms = INFINITE);
-  void _FinalizePipe(HANDLE& p);
-  void _Receive(HANDLE pipe,
-                LPVOID msg,
-                size_t rec_len,
-                DWORD timeout_ms = INFINITE);
+  /* Message-mode receive of one fixed-size frame into msg, returning the
+   * number of bytes ReadFile actually delivered. A frame longer than rec_len
+   * stages its trailing body into the shared receive buffer via
+   * ERROR_MORE_DATA; a short successful read means the peer wrote a truncated
+   * message in one write, so callers reject it instead of consuming garbage. */
+  DWORD _ReceiveFrame(HANDLE pipe,
+                      LPVOID msg,
+                      size_t rec_len,
+                      DWORD timeout_ms = INFINITE);
   /* Try to get a connection from client */
   HANDLE _ConnectServerPipe(std::wstring& pn);
   /* Wait for an overlapped I/O with timeout;
@@ -59,9 +88,9 @@ class PipeChannelBase {
                 DWORD* transferred = nullptr);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
 
-  HANDLE* _GetPipeHandle() const {
+  PipeHandleOwner* _GetPipeHandle() const {
     if (!hpipe_ptr.get()) {
-      hpipe_ptr.reset(new HANDLE(INVALID_HANDLE_VALUE));
+      hpipe_ptr.reset(new PipeHandleOwner());
     }
     return hpipe_ptr.get();
   }
@@ -75,8 +104,8 @@ class PipeChannelBase {
 
  protected:
   std::wstring pname;
-  // Thread-local pipe handle for isolation
-  mutable boost::thread_specific_ptr<HANDLE> hpipe_ptr;
+  // Thread-local pipe handle for isolation; its owner closes it on thread exit
+  mutable boost::thread_specific_ptr<PipeHandleOwner> hpipe_ptr;
   const size_t buff_size;
   // Thread-local context for buffer and state
   mutable boost::thread_specific_ptr<ChannelContext> context;
@@ -112,14 +141,8 @@ class PipeChannel : public PipeChannelBase {
   /* Common pipe operations */
 
   bool Connect() { return _Ensure(); }
-  bool Connected() const {
-    HANDLE* phandle = _GetPipeHandle();
-    return !_Invalid(*phandle);
-  }
-  void Disconnect() {
-    HANDLE* phandle = _GetPipeHandle();
-    _FinalizePipe(*phandle);
-  }
+  bool Connected() const { return !_Invalid(_GetPipeHandle()->handle); }
+  void Disconnect() { _GetPipeHandle()->Finalize(); }
 
   /* Write data to buffer */
 
@@ -137,10 +160,24 @@ class PipeChannel : public PipeChannelBase {
   }
 
   _TyRes Transact(Msg& msg, DWORD timeout_ms = kClientIoTimeoutMs) {
-    _Ensure();
-    HANDLE* phandle = _GetPipeHandle();
-    _Send(*phandle, msg, timeout_ms);
-    return _ReceiveResponse(timeout_ms);
+    PipeHandleOwner* phandle = _GetPipeHandle();
+    if (!_Ensure()) {
+      // Server unreachable: drop any staged body so the next request starts
+      // clean instead of appending to the leftover one.
+      ClearBufferStream();
+      throw (DWORD)ERROR_FILE_NOT_FOUND;
+    }
+    try {
+      _Send(phandle->handle, msg, timeout_ms);
+      return _ReceiveResponse(timeout_ms);
+    } catch (...) {
+      // The connection died mid-request. Drop the request (it may already
+      // have been delivered) and re-establish so the next call can proceed.
+      // A staged-but-unsent body is dropped too.
+      ClearBufferStream();
+      _Reconnect();
+      throw;
+    }
   }
 
   void ClearBufferStream() {
@@ -153,7 +190,9 @@ class PipeChannel : public PipeChannelBase {
 
   char* SendBuffer() const { return _GetContext()->buffer.get() + _MsgSize; }
 
-  char* ReceiveBuffer() const { return _GetContext()->buffer.get() + _ResSize; }
+  // Request bodies land at buffer[0] via the ERROR_MORE_DATA path: the
+  // fixed-size header is consumed into the caller's variable first.
+  char* ReceiveBuffer() const { return _GetContext()->buffer.get(); }
 
   template <typename _TyHandler>
   bool HandleResponseData(_TyHandler const& handler) {
@@ -176,27 +215,35 @@ class PipeChannel : public PipeChannelBase {
     size_t body_bytes = 0;
     if (ctx->has_body && ctx->write_stream) {
       std::streampos pos = ctx->write_stream->tellp();
-      if (pos != std::streampos(-1)) {
-        body_bytes = static_cast<size_t>(pos) * sizeof(wchar_t);
+      if (pos == std::streampos(-1)) {
+        // The staged body overran the fixed send buffer: sending now would
+        // deliver the header without the body, losing it silently. Fail the
+        // transaction explicitly and drop the poisoned staging state.
+        ClearBufferStream();
+        LOG(ERROR) << "IPC request body exceeds the send buffer ("
+                   << (buff_size - _MsgSize) << " bytes), dropping it";
+        throw (DWORD)ERROR_MORE_DATA;
       }
+      body_bytes = static_cast<size_t>(pos) * sizeof(wchar_t);
     }
+    // body_bytes is bounded by the buffer capacity, so data_sz never
+    // exceeds buff_size here
     size_t data_sz = ctx->has_body ? (_MsgSize + body_bytes) : _MsgSize;
-    if (data_sz > buff_size)
-      data_sz = buff_size;
 
-    try {
-      _WritePipe(pipe, data_sz, pbuff, timeout_ms);
-    } catch (...) {
-      _Reconnect();
-      _WritePipe(*_GetPipeHandle(), data_sz, pbuff, timeout_ms);
-    }
+    // No resend on failure: a request may already have been delivered, and
+    // duplicating it would process one keystroke twice.
+    _WritePipe(pipe, data_sz, pbuff, timeout_ms);
     ClearBufferStream();
   }
 
   _TyRes _ReceiveResponse(DWORD timeout_ms = kClientIoTimeoutMs) {
-    HANDLE* phandle = _GetPipeHandle();
-    _TyRes result;
-    _Receive(*phandle, &result, sizeof(result), timeout_ms);
+    HANDLE handle = _GetPipeHandle()->handle;
+    _TyRes result{};  // value-init: a truncated reply is never data
+    // A short frame can only come from a broken peer: never surface a
+    // partially-written response as valid data.
+    if (_ReceiveFrame(handle, &result, sizeof(result), timeout_ms) !=
+        sizeof(result))
+      throw (DWORD)ERROR_MORE_DATA;
     return result;
   }
 

@@ -238,6 +238,11 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _async_edit = false;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
+  unsigned int _reconnectRetry = 0;
+  // 最近一次 Echo 确认会话存活（服务端 FindSession 命中并续命）的时刻。
+  // 会话可能在健康管道上被服务端单方面回收（空闲回收/重新部署清表），
+  // 不抛异常也不清 session_id，按键快速路径据此按 TTL 周期性复核。
+  ULONGLONG _lastSessionEchoTick = 0;
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;
