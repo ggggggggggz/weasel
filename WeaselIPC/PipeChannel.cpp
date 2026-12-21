@@ -166,6 +166,7 @@ DWORD PipeChannelBase::_ReceiveFrame(HANDLE pipe,
       err = _WaitIo(pipe, op.ov, success, timeout_ms, &body_read);
       if (err != ERROR_SUCCESS)
         _ThrowCode(err);
+      _GetContext()->resp_serial++;
       lread = static_cast<DWORD>(rec_len);  // the header was delivered whole
     } else if (err != ERROR_SUCCESS) {
       _ThrowCode(err);

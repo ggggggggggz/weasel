@@ -49,3 +49,17 @@ class CEditSession : public ITfEditSession {
  private:
   LONG _cRef; /* COM reference count */
 };
+
+class CUpdateCompositionEditSession : public CEditSession {
+ public:
+  CUpdateCompositionEditSession(com_ptr<WeaselTSF> pTextService,
+                                com_ptr<ITfContext> pContext,
+                                std::wstring commit)
+      : CEditSession(pTextService, pContext), _commit(std::move(commit)) {}
+
+  /* ITfEditSession */
+  STDMETHODIMP DoEditSession(TfEditCookie ec);
+
+ private:
+  std::wstring _commit;
+};

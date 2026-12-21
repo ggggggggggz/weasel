@@ -52,7 +52,10 @@ void ContextUpdater::_StoreText(Text& target,
     if (k[2] == L"cursor") {
       std::vector<std::wstring> vec;
       split(vec, value, L",");
-      if (vec.size() < 2)
+      // Value format is start,end,cursor. The server always sends all three
+      // fields (see _Respond); fewer fields means a truncated response, so
+      // drop it instead of reading past the vector.
+      if (vec.size() < 3)
         return;
 
       weasel::TextAttribute attr;
@@ -71,10 +74,17 @@ void ContextUpdater::_StoreText(Text& target,
 void ContextUpdater::_StoreCand(Deserializer::KeyType k,
                                 std::wstring const& value) {
   CandidateInfo& cinfo = m_pTarget->p_context->cinfo;
-  std::wstringstream ss(value);
-  boost::archive::text_wiarchive ia(ss);
+  TryDeserialize(value, cinfo);
 
-  TryDeserialize(ia, cinfo);
+  // Guard against corrupt pipe data inflating the candidate vector; the UI
+  // never renders more than MAX_CANDIDATES_COUNT anyway (WeaselUI).
+  constexpr size_t kMaxCandCount = 100;
+  if (cinfo.candies.size() > kMaxCandCount) {
+    LOG(ERROR) << "IPC response dropped: " << cinfo.candies.size()
+               << " candidates exceeds the cap " << kMaxCandCount;
+    cinfo = CandidateInfo();
+    return;
+  }
 
   for (auto& cand : cinfo.candies)
     cand.str = unescape_string(cand.str);

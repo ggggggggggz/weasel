@@ -428,7 +428,7 @@ BOOL CSystemTray::SetIconList(HICON* pHIconList, UINT nNumIcons) {
   m_IconList.clear();
 
   try {
-    for (UINT i = 0; i <= nNumIcons; i++)
+    for (UINT i = 0; i < nNumIcons; i++)
       m_IconList.push_back(pHIconList[i]);
   } catch (...) {
     m_IconList.clear();
@@ -693,7 +693,8 @@ BOOL CSystemTray::SetMenuDefaultItem(UINT uItem, BOOL bByPos) {
 
   ::SetMenuDefaultItem(hSubMenu, m_DefaultMenuItemID, m_DefaultMenuItemByPos);
 
-  ::DestroyMenu(hSubMenu);
+  // DestroyMenu(hMenu) recursively destroys its submenus; destroying
+  // hSubMenu separately here would destroy it twice
   ::DestroyMenu(hMenu);
 
   return TRUE;
@@ -765,7 +766,7 @@ LRESULT CSystemTray::OnTrayNotification(WPARAM wParam, LPARAM lParam) {
   if (!hTargetWnd)
     return 0L;
 
-    // Clicking with right button brings up a context menu
+  // Clicking with right button brings up a context menu
 #if defined(_WIN32_WCE)  //&& _WIN32_WCE < 211
   BOOL bAltPressed =
       ((GetKeyState(VK_MENU) & (1 << (sizeof(SHORT) * 8 - 1))) != 0);
@@ -828,8 +829,10 @@ LRESULT CSystemTray::OnTrayNotification(WPARAM wParam, LPARAM lParam) {
         return 0;
 
       HMENU hSubMenu = ::GetSubMenu(hMenu, 0);
-      if (!hSubMenu)
+      if (!hSubMenu) {
+        ::DestroyMenu(hMenu);
         return 0;
+      }
       uItem = ::GetMenuItemID(hSubMenu, m_DefaultMenuItemID);
 
       DestroyMenu(hMenu);

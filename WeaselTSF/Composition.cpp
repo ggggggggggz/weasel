@@ -389,14 +389,58 @@ BOOL WeaselTSF::_InsertText(com_ptr<ITfContext> pContext,
   return TRUE;
 }
 
-void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
-  HRESULT hr;
+/* Consume Server Response */
+bool WeaselTSF::_ConsumeResponse(LPWSTR buffer, DWORD length) {
+  std::wstring commit;
+  weasel::Config config;
+  auto context = std::make_shared<weasel::Context>();
+  weasel::ResponseParser parser(&commit, context.get(), &_status, &config,
+                                &_cand->style());
+  bool ok = parser(buffer, length);
+  if (!ok)
+    return false;
+  _pendingCommit.append(commit);
+  _context = std::move(context);
+  _config = config;
+  // 语言栏/输入指示随解析即时更新，不依赖可能被排队延迟的编辑会话
+  _UpdateLanguageBar(_status);
+  return true;
+}
 
+void WeaselTSF::_ConsumeResponseIfFresh() {
+  UINT64 serial = m_client.ResponseSerial();
+  if (serial == _parsedSerial)
+    return;
+  _parsedSerial = serial;
+  m_client.GetResponseData([this](LPWSTR buffer, DWORD length) {
+    return _ConsumeResponse(buffer, length);
+  });
+}
+
+void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
+  // 应答缓冲会被下一次 Transact（下一键）覆盖，须在回调线程内先解析；
+  // 下面的会话只应用已解析的结果，异步排队不影响数据完整性
+  _ConsumeResponseIfFresh();
+
+  // 记录最近上下文：UI 回调、_AbortComposition 等无自带上下文的路径
+  // 复用（应用会话的目标上下文已改由会话对象在构造时捕获，见下）
   _pEditSessionContext = pContext;
 
-  _pEditSessionContext->RequestEditSession(
-      _tfClientId, this, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
-  _async_edit = !!(hr == TF_S_ASYNC);
+  // commit 与目标上下文在构造时捕获进会话对象。TF_ES_ASYNCDONTCARE
+  // 会话可能被宿主延迟（如 Word 持文档锁），若执行时才读共享成员，延迟
+  // 窗口内新键/新文档已把 _pendingCommit/_pEditSessionContext 覆盖成新值，
+  // 被延迟的旧会话便会把旧文档的 commit 写进新文档；捕获后各会话只消费
+  // 自己的应答，同步场景（会话在本调用内即执行）行为与旧实现一致
+  std::wstring commit = std::move(_pendingCommit);
+  _pendingCommit.clear();
+  com_ptr<CUpdateCompositionEditSession> pEditSession;
+  pEditSession.Attach(
+      new CUpdateCompositionEditSession(this, pContext, std::move(commit)));
+  if (pEditSession != nullptr) {
+    HRESULT hr;
+    pContext->RequestEditSession(_tfClientId, pEditSession,
+                                 TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+  }
 }
 
 /* Composition State */

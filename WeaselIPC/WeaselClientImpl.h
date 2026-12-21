@@ -32,6 +32,7 @@ class ClientImpl {
   void FocusOut();
   void TrayCommand(UINT menuId);
   bool GetResponseData(ResponseHandler const& handler);
+  UINT64 ResponseSerial() { return channel.ResponseSerial(); }
 
  protected:
   void _InitializeClientInfo();
@@ -40,9 +41,7 @@ class ClientImpl {
   LRESULT _SendMessage(WEASEL_IPC_COMMAND Msg, DWORD wParam, DWORD lParam);
 
   bool _Connected() const { return channel.Connected(); }
-  bool _Active() const {
-    return channel.Connected() && _SessionId() != 0;
-  }
+  bool _Active() const { return channel.Connected() && _SessionId() != 0; }
 
  private:
   // Written by the connecting thread, read by every UI thread of the host

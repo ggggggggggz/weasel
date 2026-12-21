@@ -2,6 +2,8 @@
 #include "SecurityAttribute.h"
 #include <Sddl.h>
 
+#include <cstdlib>
+
 #ifndef SDDL_ALL_APP_PACKAGES
 #define SDDL_ALL_APP_PACKAGES TEXT("AC")
 #endif
@@ -62,14 +64,18 @@ void SecurityAttribute::_Init() {
   // Privileges for UWP and IE protected mode
   // https://stackoverflow.com/questions/39138674/accessing-named-pipe-servers-from-within-ie-epm-bho
 
-  ConvertStringSecurityDescriptorToSecurityDescriptor(
-      LOW_INTEGRITY_SDDL_SACL SDDL_DACL SDDL_DELIMINATOR
-          LOCAL_SYSTEM_FILE_ACCESS EVERYONE_FILE_ACCESS
-              ALL_APP_PACKAGES_FILE_ACCESS,
-      SDDL_REVISION_1, &pd, NULL);
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptor(
+          LOW_INTEGRITY_SDDL_SACL SDDL_DACL SDDL_DELIMINATOR
+              LOCAL_SYSTEM_FILE_ACCESS EVERYONE_FILE_ACCESS
+                  ALL_APP_PACKAGES_FILE_ACCESS,
+          SDDL_REVISION_1, &pd, NULL)) {
+    abort();
+  }
   sa.nLength = sizeof(SECURITY_ATTRIBUTES);
   sa.lpSecurityDescriptor = pd;
-  sa.bInheritHandle = TRUE;
+  // The security descriptor guards a named pipe; handles are never inherited
+  // through it, so bInheritHandle is kept FALSE.
+  sa.bInheritHandle = FALSE;
 }
 
 SECURITY_ATTRIBUTES* SecurityAttribute::get_attr() {

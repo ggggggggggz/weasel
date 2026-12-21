@@ -8,7 +8,6 @@
 #include "CandidateList.h"
 #include "LanguageBar.h"
 #include "Compartment.h"
-#include "ResponseParser.h"
 
 static void error_message(const WCHAR* msg) {
   static DWORD next_tick = 0;
@@ -62,8 +61,6 @@ STDMETHODIMP WeaselTSF::QueryInterface(REFIID riid, void** ppvObject) {
     *ppvObject = (ITfKeyEventSink*)this;
   else if (IsEqualIID(riid, IID_ITfCompositionSink))
     *ppvObject = (ITfCompositionSink*)this;
-  else if (IsEqualIID(riid, IID_ITfEditSession))
-    *ppvObject = (ITfEditSession*)this;
   else if (IsEqualIID(riid, IID_ITfThreadFocusSink))
     *ppvObject = (ITfThreadFocusSink*)this;
   else if (IsEqualIID(riid, IID_ITfDisplayAttributeProvider))
@@ -179,10 +176,7 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
   if (m_client.Echo()) {
     _lastSessionEchoTick = GetTickCount64();
     m_client.ProcessKeyEvent(0);
-    weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
-    bool ok = m_client.GetResponseData(std::ref(parser));
-    if (ok)
-      _UpdateLanguageBar(_status);
+    _ConsumeResponseIfFresh();
   } else if (m_client.IsSessionActive()) {
     // Pipe healthy but Echo failed: the session was reaped server-side
     // (idle lifespan or StartMaintenance). Focus return is the right time
@@ -236,11 +230,7 @@ void WeaselTSF::_Reconnect() {
   m_client.Disconnect();
   m_client.Connect(NULL);
   m_client.StartSession();
-  weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
-  bool ok = m_client.GetResponseData(std::ref(parser));
-  if (ok) {
-    _UpdateLanguageBar(_status);
-  }
+  _ConsumeResponseIfFresh();
 }
 
 // 会话在健康管道上被服务端单方面回收（空闲回收/重新部署清表）不会抛异常、
